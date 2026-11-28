@@ -14,6 +14,10 @@
  *   HOST_KEY          password for the host page (random if unset; printed at start)
  *   PUBLIC_URL        the address phones should open (auto-detected when running locally)
  *   MAX_PER_SINGER    songs one person may have queued at once (default 2)
+ *   DATA_FILE         where saved data lives (default data/state.json). Point it at a Render
+ *                     persistent disk, e.g. /var/data/state.json, so nothing is lost on sleep/redeploy.
+ *   NTFY_TOPIC        optional: a private topic name on ntfy.sh. Each newly learned preferred channel
+ *                     is pushed to your phone (install the free ntfy app and subscribe to the topic).
  *   BREAK_SECONDS     pause between songs (default 10)
  *   CATALOG_PAGES     pages of 50 uploads read per channel (default 20 = 1,000 videos)
  *   TRUSTED_CHANNELS  non-preferred karaoke channels treated as karaoke even if
@@ -28,6 +32,8 @@ const crypto = require('crypto');
 const { classify, parseVideoId, inferGenre, parseSongTitle } = require('./classify');
 const { createCatalog, defaultLoadChannel } = require('./catalog');
 const { HOUR, buildTaste, recommend, pickRoulette, composeMessage } = require('./brain');
+const { fetchTopSongs } = require('./charts');
+const TOP100 = require('./karaoke100');
 
 class UserError extends Error {
   constructor(message, status = 400, extra = null) {
@@ -38,9 +44,10 @@ class UserError extends Error {
 }
 
 const DEFAULT_TRUSTED = 'Sing King,KaraFun Karaoke,Karaoke Version,Stingray Karaoke,Zoom Karaoke,Lucky Voice';
-const DEFAULT_CHANNELS = ['@7clouds', '@melodymavel1', '@countryhype', '@Queenbee12234', '@oarmusic', '@phantomrecordsco', '@arms444and0'];
+const DEFAULT_CHANNELS = ['@7clouds', '@melodymavel1', '@countryhype', '@Queenbee12234', '@oarmusic', '@phantomrecordsco', '@arms444and0',
+  '@pillow', '@theothersideofmusic', '@invitedkingdom', '@lyricszone6280'];
 const WINDOW_48H = 48 * HOUR;
-const NO_REPEAT = 18 * HOUR;
+const NO_REPEAT = 18 * HOUR;   // a song can't be picked or played again within this time
 
 function lanUrl(port) {
   for (const list of Object.values(os.networkInterfaces())) {
@@ -159,7 +166,7 @@ function createApp(opts = {}) {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean),
-    dataFile: opts.dataFile === undefined ? path.join(__dirname, 'data', 'state.json') : opts.dataFile,
+    dataFile: opts.dataFile === undefined ? (process.env.DATA_FILE || path.join(__dirname, 'data', 'state.json')) : opts.dataFile,
   };
   cfg.youtubeApiKey = String(opts.youtubeApiKey || process.env.YOUTUBE_API_KEY || '');
 
@@ -186,11 +193,22 @@ function createApp(opts = {}) {
   const search = opts.search || ((q, channelId, order) => defaultSearch(q, cfg.youtubeApiKey, channelId, order));
   const lookupGenre = opts.lookupGenre || ((id) => defaultLookupGenre(id, cfg.youtubeApiKey));
   const random = opts.random || Math.random;
+  const fetchChart = opts.fetchChart || (() => fetchTopSongs(40));
+  const top100 = opts.top100 || TOP100;
+  const messageMemory = [];
   const now = opts.now || Date.now;
   const loader = opts.loadChannel
     || (cfg.youtubeApiKey ? (h) => defaultLoadChannel(h, cfg.youtubeApiKey, Number(process.env.CATALOG_PAGES || 20)) : null);
   const catalog = createCatalog({ handles: cfg.channels, loadChannel: loader, now, log: opts.quiet ? null : console.warn });
   const searchEnabled = Boolean(opts.search || cfg.youtubeApiKey || opts.loadChannel);
+  const ntfyTopic = String(process.env.NTFY_TOPIC || '').trim();
+  const notify = opts.notify || (ntfyTopic
+    ? async (title, body) => {
+        try {
+          await fetch('https://ntfy.sh/' + encodeURIComponent(ntfyTopic), { method: 'POST', headers: { Title: title }, body, signal: AbortSignal.timeout(8000) });
+        } catch { /* a missed notification must never affect the party */ }
+      }
+    : null);
   const searchCache = new Map();
   cfg.roulette = !['0', 'false', 'off', 'no'].includes(String(opts.roulette ?? process.env.ROULETTE ?? '1').toLowerCase());
 
@@ -202,6 +220,8 @@ function createApp(opts = {}) {
     genreCounts: {},
     stats: {},          // videoId -> how often it was requested (all time) for the Top 25
     requests: [],       // recent requests (for the 48-hour taste profile)
+    sung: [],           // songs played: { key, videoId, at } (no repeats within 18 hours)
+    wishes: [],         // guest requests for the host to find: { id, singer, artist, song, at }
     learned: [],        // channels promoted to preferred: [{ title, handle }]
     rouletteLog: [],    // roulette songs already played (18-hour no-repeat)
     roulettePick: null, // the roulette song waiting to be claimed or played
@@ -220,6 +240,8 @@ function createApp(opts = {}) {
       state.requests = s.requests || [];
       state.rouletteLog = s.rouletteLog || [];
       state.learned = s.learned || [];
+      state.sung = s.sung || [];
+      state.wishes = s.wishes || [];
       if (s.nowPlaying) state.queue.unshift({ ...s.nowPlaying, status: 'queued', playNext: true });
     } catch {
       /* first run */
@@ -233,8 +255,8 @@ function createApp(opts = {}) {
     saveTimer = setTimeout(() => {
       try {
         fs.mkdirSync(path.dirname(cfg.dataFile), { recursive: true });
-        const { queue, nowPlaying, history, genreCounts, stats, requests, rouletteLog, learned } = state;
-        fs.writeFileSync(cfg.dataFile, JSON.stringify({ queue, nowPlaying, history, genreCounts, stats, requests, rouletteLog, learned }));
+        const { queue, nowPlaying, history, genreCounts, stats, requests, rouletteLog, learned, sung, wishes } = state;
+        fs.writeFileSync(cfg.dataFile, JSON.stringify({ queue, nowPlaying, history, genreCounts, stats, requests, rouletteLog, learned, sung, wishes }));
       } catch (e) {
         console.error('Could not save queue:', e.message);
       }
@@ -242,23 +264,33 @@ function createApp(opts = {}) {
     saveTimer.unref();
   }
 
-  // Fair rotation: everyone's 1st song, then everyone's 2nd, and so on. A claimed roulette
-  // song carries a minimum round so it lands at the bottom. Songs the host marked
-  // "play next" jump ahead in the order they were marked.
+  // Fair rotation: everyone's 1st song, then everyone's 2nd, and so on. The same person
+  // never sings twice in a row if anyone else is waiting (including the song just played).
+  // A claimed roulette song carries a minimum round so it lands at the bottom. Songs the
+  // host pinned ("play next" / manual order) come first, in the host's order.
   function ranked() {
     const seen = {};
-    return state.queue
+    const items = state.queue
       .filter((q) => q.status === 'queued')
       .map((q, i) => {
         const k = q.singer.toLowerCase();
         seen[k] = (seen[k] || 0) + 1;
         return { q, round: Math.max(seen[k], q.minRound || 0), i };
-      })
-      .sort((a, b) => {
-        if (a.q.playNext !== b.q.playNext) return a.q.playNext ? -1 : 1;
-        if (a.q.playNext) return (a.q.playNextAt || 0) - (b.q.playNextAt || 0) || a.i - b.i;
-        return a.round - b.round || a.i - b.i;
       });
+    const pinned = items.filter((x) => x.q.playNext).sort((a, b) => (a.q.playNextAt || 0) - (b.q.playNextAt || 0) || a.i - b.i);
+    const pool = items.filter((x) => !x.q.playNext).sort((a, b) => a.round - b.round || a.i - b.i);
+    let prev = pinned.length
+      ? pinned[pinned.length - 1].q.singer
+      : (state.nowPlaying ? state.nowPlaying.singer : state.history[0] ? state.history[0].singer : '') || '';
+    const out = [...pinned];
+    while (pool.length) {
+      let idx = pool.findIndex((x) => !prev || !x.q.singer || x.q.singer.toLowerCase() !== prev.toLowerCase());
+      if (idx < 0) idx = 0;
+      const [x] = pool.splice(idx, 1);
+      out.push(x);
+      prev = x.q.singer || '';
+    }
+    return out;
   }
   const upcoming = () => ranked().map((x) => x.q);
 
@@ -276,6 +308,17 @@ function createApp(opts = {}) {
       startedAt: q.startedAt || null,
     };
 
+  // "Same song" = same artist + title, whichever channel's version it is.
+  const keyOf = (x) => (x.artistKey && x.songKey ? `${x.artistKey}|${x.songKey}` : 'v:' + x.videoId);
+  function blockedKeys() {
+    const cut = now() - NO_REPEAT;
+    state.sung = state.sung.filter((x) => x.at >= now() - 48 * HOUR);
+    const k = new Set(state.sung.filter((x) => x.at >= cut).flatMap((x) => [x.key, 'v:' + x.videoId]));
+    for (const q of state.queue) { k.add(keyOf(q)); k.add('v:' + q.videoId); }
+    if (state.nowPlaying) { k.add(keyOf(state.nowPlaying)); k.add('v:' + state.nowPlaying.videoId); }
+    return k;
+  }
+
   const recentRequests = () => {
     const cut = now() - WINDOW_48H;
     state.requests = state.requests.filter((r) => r.at >= cut).slice(-600);
@@ -286,6 +329,13 @@ function createApp(opts = {}) {
   function topGenre() {
     const top = Object.entries(state.genreCounts || {}).sort((a, b) => b[1] - a[1])[0];
     return top ? top[0] : null;
+  }
+
+  function knownSingers() {
+    const set = new Map();
+    for (const r of recentRequests()) set.set(r.singer.toLowerCase(), r.singer);
+    for (const q of state.queue) if (q.singer) set.set(q.singer.toLowerCase(), q.singer);
+    return [...set.values()].slice(-40);
   }
 
   const view = () => {
@@ -304,7 +354,7 @@ function createApp(opts = {}) {
       restartNonce: state.restartNonce,
       break: b ? { until: b.until, next, message: b.message } : null,
       settings: {
-        maxPerSinger: cfg.maxPerSinger, searchEnabled, channels: cfg.channels.map(bareName), breakMs: cfg.breakMs,
+        learned: state.learned, wishCount: state.wishes.length, singers: knownSingers(), maxPerSinger: cfg.maxPerSinger, searchEnabled, channels: cfg.channels.map(bareName), breakMs: cfg.breakMs,
         roulette: { enabled: cfg.roulette && catalog.channels().length > 0, genre: topGenre() },
       },
     };
@@ -326,7 +376,7 @@ function createApp(opts = {}) {
   function requestRecord(item, singer) {
     return {
       at: now(), singer, videoId: item.videoId, title: item.title, channel: item.channel,
-      artist: item.artist || '', artistKey: item.artistKey || '', genre: item.genre || null,
+      artist: item.artist || '', artistKey: item.artistKey || '', song: item.song || '', songKey: item.songKey || '', genre: item.genre || null,
     };
   }
   function recordRequest(item) {
@@ -352,10 +402,34 @@ function createApp(opts = {}) {
     id: crypto.randomBytes(5).toString('hex'),
     token: crypto.randomBytes(12).toString('hex'),
     videoId: info.videoId, title: String(info.title).slice(0, 200), channel: String(info.channel).slice(0, 100),
-    artist: info.artist || '', artistKey: info.artistKey || '', genre: info.genre || null, authorUrl: info.authorUrl || '',
+    artist: info.artist || '', artistKey: info.artistKey || '', song: info.song || '', songKey: info.songKey || '', genre: info.genre || null, authorUrl: info.authorUrl || '',
     status: 'queued', addedAt: now(), playNext: false, nonPreferred: !!info.nonPreferred, singer: '', ...extra,
   });
   const makePick = (e) => newItem(e, { roulette: true, open: true });
+
+  // Roulette also draws from today's top songs and Billboard's karaoke 100. Both lists are
+  // matched to videos in the preferred channels' catalogs (zero quota) and cached.
+  let chartCache = { at: 0, list: [] };
+  let listCache = { key: '', lists: {} };
+  async function rouletteLists() {
+    if (now() - chartCache.at > 6 * HOUR) {
+      chartCache.at = now();
+      try { chartCache.list = await fetchChart(); } catch { /* feed unreachable: skip it */ }
+    }
+    const entries = catalog.entries();
+    const key = `${entries.length}|${chartCache.at}`;
+    if (listCache.key !== key) {
+      const match = (list) => {
+        const ids = new Set();
+        for (const [artist, song] of list) {
+          for (const r of catalog.search({ artist, song, limit: 3 }).results) if (r.score >= 1.0) ids.add(r.videoId);
+        }
+        return ids;
+      };
+      listCache = { key, lists: { chart: match(chartCache.list), top100: match(top100) } };
+    }
+    return listCache.lists;
+  }
 
   let avoidId = null;
   let pickBusy = null;
@@ -368,11 +442,11 @@ function createApp(opts = {}) {
         const t = taken();
         if (state.roulettePick && !t.has(state.roulettePick.videoId) && state.roulettePick.videoId !== avoidId) return;
         state.roulettePick = null;
-        const cut = now() - NO_REPEAT;
-        const recentlyPlayed = new Set(state.rouletteLog.filter((r) => r.at >= cut).map((r) => r.videoId));
-        if (avoidId) t.add(avoidId);
+        const blocked = blockedKeys();
+        if (avoidId) blocked.add('v:' + avoidId);
         const e = pickRoulette(catalog.entries(), {
-          taste: buildTaste(recentRequests()), exclude: t, recentlyPlayed, genre: topGenre(), random,
+          taste: buildTaste(recentRequests()), isBlocked: (x) => blocked.has(keyOf(x)) || blocked.has('v:' + x.videoId),
+          lists: await rouletteLists(), genre: topGenre(), random,
         });
         avoidId = null;
         if (e) state.roulettePick = makePick(e);
@@ -402,6 +476,7 @@ function createApp(opts = {}) {
       next: item ? { singer: item.singer, title: song, kind: item.roulette ? 'roulette' : item.open || !item.singer ? 'open' : 'singer' } : null,
       people,
       random,
+      memory: messageMemory,
       recFor: (rs) => recommend(catalog.entries(), buildTaste(rs), { exclude, limit: 1 })[0] || null,
     });
   }
@@ -411,14 +486,22 @@ function createApp(opts = {}) {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10kb' }));
 
+  // Guests at a party share one wifi address, so limits are per browser (x-client-id sent by the
+  // page) with a much looser cap per address. A busy room never blocks someone else's add.
   function rateLimit(max, windowMs) {
     const hits = new Map();
+    const check = (key, limit, t) => {
+      const arr = (hits.get(key) || []).filter((x) => t - x < windowMs);
+      if (arr.length >= limit) return false;
+      arr.push(t);
+      hits.set(key, arr);
+      return true;
+    };
     return (req, res, next) => {
       const t = Date.now();
-      const arr = (hits.get(req.ip) || []).filter((x) => t - x < windowMs);
-      if (arr.length >= max) return res.status(429).json({ error: 'Slow down a little and try again in a minute.' });
-      arr.push(t);
-      hits.set(req.ip, arr);
+      const id = String(req.get('x-client-id') || '').slice(0, 40);
+      const ok = (id ? check('c:' + id, max, t) : true) && check('ip:' + req.ip, id ? max * 12 : max, t);
+      if (!ok) return res.status(429).json({ error: 'Slow down a little and try again in a minute.' });
       next();
     };
   }
@@ -446,13 +529,13 @@ function createApp(opts = {}) {
   // video, otherwise from YouTube (oEmbed) and the title filter.
   async function describe(videoId) {
     const e = catalog.byId(videoId);
-    if (e) return { videoId, title: e.title, channel: e.channel, preferred: true, genre: e.genre, artist: e.artist, artistKey: e.artistKey };
+    if (e) return { videoId, title: e.title, channel: e.channel, preferred: true, genre: e.genre, artist: e.artist, song: e.song, songKey: e.songKey, artistKey: e.artistKey };
     const meta = await fetchMeta(videoId);
     const preferred = catalog.isPreferredAuthor(meta.author);
     let genre = null;
     try { genre = (await lookupGenre(videoId)) || null; } catch { /* genre is optional */ }
     const p = parseSongTitle(meta.title);
-    return { videoId, title: meta.title, channel: meta.author, authorUrl: meta.authorUrl || '', preferred, genre, artist: p.artist, artistKey: p.artistKey };
+    return { videoId, title: meta.title, channel: meta.author, authorUrl: meta.authorUrl || '', preferred, genre, artist: p.artist, song: p.song, songKey: p.songKey, artistKey: p.artistKey };
   }
 
   // ---------- search ----------
@@ -580,6 +663,11 @@ function createApp(opts = {}) {
     checkLimits(singer, videoId);
 
     const info = await describe(videoId);
+    // The same artist is fine, the same song is not (queued, playing, or sung in the last 18 hours)
+    const blocked = blockedKeys();
+    if (blocked.has(keyOf(info)) || blocked.has('v:' + videoId)) {
+      throw new UserError('That song is already in the queue or was just sung. Pick a different song. The same artist is fine!', 409);
+    }
     if (!info.preferred && req.body.confirmNonPreferred !== true) {
       throw new UserError("This is not a preferred video. It may be just an instrumental and probably doesn't have the singer singing the song. Do you still want to add it to the queue?", 409, { needsConfirm: true });
     }
@@ -642,6 +730,7 @@ function createApp(opts = {}) {
 
   function startPlaying(item) {
     item.startedAt = now();
+    state.sung.push({ key: keyOf(item), videoId: item.videoId, at: now() });
     state.nowPlaying = item;
     state.paused = false;
     state.break = null;
@@ -680,6 +769,8 @@ function createApp(opts = {}) {
       const entry = { title: np.channel, handle: m ? decodeURIComponent(m[1]) : '' };
       if (!state.learned.some((l) => l.title.toLowerCase() === entry.title.toLowerCase())) {
         state.learned.push(entry);
+        if (notify) void notify('Karaoke: new preferred channel',
+          `${entry.title}\n${entry.handle ? '@' + entry.handle : '(no @handle found)'}\n\nAll learned so far: ${state.learned.map((l) => (l.handle ? '@' + l.handle : l.title)).join(', ')}`);
         await catalog.learn(entry);
         if (entry.handle && !cfg.channels.some((c) => c.replace(/^@/, '').toLowerCase() === entry.handle.toLowerCase())) cfg.channels.push('@' + entry.handle);
       }
@@ -749,10 +840,33 @@ function createApp(opts = {}) {
   app.post('/api/host/playnext/:id', requireHost, (req, res) => {
     const q = state.queue.find((x) => x.id === req.params.id && x.status === 'queued');
     if (!q) return res.status(404).json({ error: 'Song not found.' });
+    const front = Math.min(0, ...state.queue.filter((x) => x.playNext).map((x) => x.playNextAt || 0)) - 1;
     q.playNext = true;
-    q.playNextAt = now();
+    q.playNextAt = front;
     changed();
     res.json({ ok: true });
+  });
+
+  // Reorder: { dir: 'up' | 'down' | 'top' | 'bottom' }. The whole queue is pinned in the
+  // host's order; songs added later follow it. "auto-order" goes back to the fair rotation.
+  app.post('/api/host/move/:id', requireHost, (req, res) => {
+    const list = upcoming();
+    const i = list.findIndex((x) => x.id === req.params.id);
+    if (i < 0) return res.status(404).json({ error: 'Song not found.' });
+    const [item] = list.splice(i, 1);
+    const dir = String(req.body.dir || '');
+    const j = dir === 'up' ? Math.max(0, i - 1) : dir === 'down' ? Math.min(list.length, i + 1) : dir === 'top' ? 0 : dir === 'bottom' ? list.length : -1;
+    if (j < 0) return res.status(400).json({ error: 'Unknown move.' });
+    list.splice(j, 0, item);
+    list.forEach((x, n) => { x.playNext = true; x.playNextAt = n; });
+    changed();
+    res.json(view());
+  });
+
+  app.post('/api/host/autoorder', requireHost, (req, res) => {
+    for (const q of state.queue) { q.playNext = false; delete q.playNextAt; }
+    changed();
+    res.json(view());
   });
 
   // Roulette controls: { action: 'on' | 'off' | 'shuffle' }
@@ -770,6 +884,28 @@ function createApp(opts = {}) {
     changed();
     res.json(view());
   }));
+
+  // Guests ask the host to find a song they couldn't: { singer, artist, song }
+  app.post('/api/request', rateLimit(6, 60000), (req, res) => {
+    const singer = clean(req.body.singer, 24);
+    const artist = clean(req.body.artist, 60);
+    const song = clean(req.body.song, 60);
+    if (!singer) throw new UserError('Please enter your name first.');
+    if (artist.length < 2 && song.length < 2) throw new UserError('Fill in the artist and the song title.');
+    if (state.wishes.length >= 30) throw new UserError('The host has a lot of requests waiting. Try again in a bit.', 429);
+    if (state.wishes.some((w) => w.singer.toLowerCase() === singer.toLowerCase() && w.artist.toLowerCase() === artist.toLowerCase() && w.song.toLowerCase() === song.toLowerCase())) {
+      return res.json({ ok: true });
+    }
+    state.wishes.push({ id: crypto.randomBytes(4).toString('hex'), singer, artist, song, at: now() });
+    changed();
+    res.status(201).json({ ok: true });
+  });
+  app.get('/api/host/wishes', requireHost, (req, res) => res.json({ wishes: state.wishes }));
+  app.delete('/api/host/wishes/:id', requireHost, (req, res) => {
+    state.wishes = state.wishes.filter((w) => w.id !== req.params.id);
+    changed();
+    res.json({ wishes: state.wishes });
+  });
 
   // Host search: free text and/or artist / song / handle.
   app.get('/api/host/search', requireHost, rateLimit(60, 60000), wrap(async (req, res) => {
@@ -795,6 +931,7 @@ function createApp(opts = {}) {
       state.queue.push(item);
       recordRequest(item);
     }
+    if (req.body.wishId) state.wishes = state.wishes.filter((w) => w.id !== String(req.body.wishId));
     changed();
     res.status(201).json(view());
   }));

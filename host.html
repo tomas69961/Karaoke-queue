@@ -10,31 +10,26 @@
   html, body { height: 100%; overflow: hidden; background: #000; }
   /* The whole page is the TV picture: video centred at 16:9, filling the screen. */
   .stage { position: fixed; inset: 0; display: grid; place-items: center; background: #000; }
-  .screen { position: relative; width: min(100vw, calc(100dvh * 16 / 9)); aspect-ratio: 16 / 9; background: #000; display: flex; }
-  .vwrap { position: relative; flex: 1 1 0; min-width: 0; display: grid; place-items: center; margin-right: 15%; }
-  .vbox { position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 100%; }
+  .screen { position: relative; width: min(100vw, calc(100dvh * 16 / 9)); aspect-ratio: 16 / 9; background: #000; display: flex; flex-direction: column; }
+  .vwrap { order: 2; position: relative; flex: 1 1 0; min-height: 0; display: grid; place-items: center; }
+  .vbox { position: relative; height: 100%; aspect-ratio: 16 / 9; max-width: 100%; }
   #player, #player iframe { position: absolute; inset: 0; width: 100%; height: 100%; }
 
-  /* narrow strip on the far right: current singer + next 3, so the video stays as big as possible */
-  .side { position: absolute; top: 0; right: 0; bottom: 0; z-index: 6; transform: translateZ(0); width: 15%; display: flex; flex-direction: column; gap: 1.1vmin; padding: 1.2vmin; overflow: hidden;
-    background: #120a1f; border-left: 1px solid var(--line); font-size: clamp(8px, 1.55vmin, 20px); }
-  .s-label { font-size: .75em; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
-  .s-now { padding: 1vmin; border: 1px solid var(--pink); border-radius: 1vmin; display: grid; gap: .3vmin; }
-  .s-now b { font-size: 1.15em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .s-now span { color: var(--muted); font-size: .9em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .s-list { flex: 1; min-height: 0; overflow: hidden; display: grid; align-content: start; gap: .8vmin; }
-  .qrow { display: flex; gap: .8vmin; align-items: baseline; padding: .7vmin .8vmin; border-radius: 1vmin; background: #1d1230; }
-  .qrow.dice { border: 1px dashed var(--cyan); }
-  .qrow.new { animation: pop 4s ease-out; }
+  /* queue strip across the top: current singer + the next 3 (QR code stays bottom right) */
+  .topbar { order: 1; flex: none; display: flex; gap: 1vmin; align-items: stretch; padding: .8vmin 1.2vmin .8vmin 58px; overflow: hidden;
+    background: #120a1f; border-bottom: 1px solid var(--line); font-size: clamp(9px, 1.9vmin, 22px); z-index: 6; }
+  .t-now { flex: 1.3 1 0; min-width: 0; padding: .6vmin 1vmin; border: 1px solid var(--pink); border-radius: 1vmin; display: grid; align-content: center; }
+  .t-now b, .t-row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .t-now span, .t-row span { color: var(--muted); font-size: .85em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .t-list { flex: 3 1 0; min-width: 0; display: flex; gap: 1vmin; }
+  .t-row { flex: 1 1 0; min-width: 0; display: flex; gap: .8vmin; align-items: center; padding: .6vmin 1vmin; border-radius: 1vmin; background: #1d1230; }
+  .t-row.dice { border: 1px dashed var(--cyan); }
+  .t-row.new { animation: pop 4s ease-out; }
   @keyframes pop { 0% { background: var(--pink); transform: scale(1.04); } 100% { background: #1d1230; transform: none; } }
-  .qn { width: 1.3em; text-align: center; color: var(--muted); font-weight: 700; flex: none; }
-  .qt { min-width: 0; display: grid; }
-  .qt b, .qt span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .qt span { color: var(--muted); font-size: .88em; }
-  .qempty { color: var(--muted); text-align: center; padding: .6vmin; }
-  .s-foot { display: grid; justify-items: center; gap: .6vmin; text-align: center; color: var(--muted); font-size: .85em; }
-  .s-foot img { width: min(80%, 13vmin); background: #fff; border-radius: 1vmin; padding: .5vmin; }
-  .paused-badge { position: absolute; top: 2%; left: 2%; z-index: 2; background: #000a; border: 1px solid var(--amber); color: var(--amber);
+  .t-n { color: var(--muted); font-weight: 700; flex: none; }
+  .t-txt { min-width: 0; display: grid; }
+  .t-empty { flex: 1; display: grid; place-items: center; color: var(--muted); }
+  .paused-badge { position: absolute; top: 14%; left: 2%; z-index: 2; background: #000a; border: 1px solid var(--amber); color: var(--amber);
     padding: .8vmin 1.6vmin; border-radius: 1vmin; font-size: clamp(12px, 2.4vmin, 26px); font-weight: 700; }
 
   .overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 3%;
@@ -59,11 +54,9 @@
   .tap { position: absolute; inset: 0; z-index: 4; display: grid; place-items: center; background: #000c; text-align: center; padding: 4%; }
   .tap div { font-size: clamp(14px, 3vmin, 26px); margin-bottom: 1.6vmin; }
 
-  .corner-qr { position: absolute; top: 2%; right: 2%; width: 11vmin; background: #fff; border-radius: 1vmin; padding: .6vmin; z-index: 2; opacity: .92; }
+  .corner-qr { position: absolute; bottom: 2%; right: 2%; width: 11vmin; background: #fff; border-radius: 1vmin; padding: .6vmin; z-index: 2; opacity: .92; }
   .menu-btn { position: fixed; top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); z-index: 20;
     width: 44px; height: 44px; border-radius: 50%; font-size: 20px; padding: 0; background: #000a; }
-  .ticker { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; padding: .6vmin 2% .8vmin; font-size: clamp(11px, 2.2vmin, 22px);
-    background: linear-gradient(transparent, #000b); color: #fff; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   .drawer { position: fixed; top: 0; bottom: 0; right: 0; width: min(460px, 100vw); z-index: 30; background: var(--bg);
     border-left: 1px solid var(--line); padding: max(12px, env(safe-area-inset-top)) 14px 24px; overflow: auto;
@@ -90,16 +83,12 @@
   <div class="screen">
     <div class="vwrap"><div class="vbox"><div id="player"></div></div></div>
 
-    <div class="side hidden" id="side">
-      <div class="s-label">Now singing</div>
-      <div class="s-now"><b id="sideSinger"></b><span id="sideTitle"></span></div>
-      <div class="s-label">Next up</div>
-      <div class="s-list" id="sideList"></div>
-      <div class="s-foot"><img src="/qr.svg" alt=""><span>Scan to add your song</span></div>
+    <div class="topbar hidden" id="topbar">
+      <div class="t-now"><b id="topSinger"></b><span id="topTitle"></span></div>
+      <div class="t-list" id="topList"></div>
     </div>
 
     <img class="corner-qr hidden" id="cornerQr" src="/qr.svg" alt="">
-    <div class="ticker hidden" id="ticker"></div>
     <div class="paused-badge hidden" id="pausedBadge">⏸ Paused</div>
 
     <div class="overlay" id="overlay">
@@ -162,6 +151,7 @@
     <div class="label">Up next</div>
     <div id="list"></div>
     <div id="empty" class="muted">Queue is empty.</div>
+    <button id="autoOrder" class="small" style="margin-top:8px">Auto-order (fair rotation)</button>
   </div>
 
   <div class="block">
@@ -179,25 +169,45 @@
     <div id="recs"></div>
   </div>
 
+  <div class="block hidden" id="wishBlock">
+    <div class="label">Song requests from guests</div>
+    <div id="wishList"></div>
+  </div>
+
   <div class="block">
     <div class="label">Search YouTube karaoke</div>
     <div class="clr"><input id="hq" placeholder="Any song, artist, channel or words" enterkeyhint="search" autocomplete="off"><button class="x hidden" id="hqx" aria-label="Clear">✕</button></div>
     <div class="row" style="margin-top:8px">
-      <input id="hsinger" maxlength="24" placeholder="Singer name (blank = open mic)" class="grow">
+      <input id="hsinger" list="singerList" maxlength="24" placeholder="Who is singing? (blank = open mic)" class="grow" autocomplete="off">
       <button class="primary" id="hfind">Search</button>
     </div>
     <div id="hmsg" class="msg hidden"></div>
     <div id="hres" style="margin-top:6px"></div>
   </div>
 
+  <div class="block hidden" id="learnedBlock">
+    <div class="label">New preferred channels (learned from played songs)</div>
+    <code id="learnedList"></code>
+    <div class="muted small" style="margin-top:6px">To keep these forever, add them to PREFERRED_CHANNELS in Render (comma separated). Without a saved disk they are forgotten when Render restarts.</div>
+  </div>
+
   <div class="block">
     <div class="label">Guests join at</div>
     <code id="joinText2"></code>
-    <div class="row" style="margin-top:10px"><label class="grow small">Show the queue beside the video on the TV</label>
+    <div class="row" style="margin-top:10px"><label class="grow small">Show the queue across the top of the TV</label>
       <button id="qrToggle">On</button></div>
   </div>
 </aside>
 
+<div class="modal hidden" id="preview">
+  <div class="box">
+    <div class="vid" id="pvBox"></div>
+    <div id="pvTitle" style="font-weight:700"></div>
+    <div class="muted small">Heads up: the sound plays from this phone. Mute the TV or use a second phone (add <b>&amp;remote=1</b> to the host link) to preview quietly.</div>
+    <div class="btns"><button class="primary" id="pvClose">Close</button></div>
+  </div>
+</div>
+<datalist id="singerList"></datalist>
 <div id="toast" class="toast hidden"></div>
 
 <script src="https://www.youtube.com/iframe_api"></script>
@@ -287,8 +297,8 @@ function sync() {
   $('#breakBox').classList.toggle('hidden', !inBreak);
   $('#idleBox').classList.toggle('hidden', !started || !!np || inBreak);
   $('#overlay').classList.toggle('hidden', started && !!np);
-  $('#side').classList.toggle('hidden', !(started && np && sideOn));
-  $('#cornerQr').classList.toggle('hidden', !(started && np && !sideOn));
+  $('#topbar').classList.toggle('hidden', !(started && np && sideOn));
+  $('#cornerQr').classList.toggle('hidden', !(started && np));
   $('#pausedBadge').classList.toggle('hidden', !(started && np && state.paused));
   if (inBreak) renderBreak();
   if (!started || !ready || REMOTE) return;
@@ -342,28 +352,28 @@ function tick() {
 }
 setInterval(tick, 250);
 
-// The queue as the room sees it on the TV: current singer + the next 5.
-function renderSide(st) {
+// The queue as the room sees it on the TV: current singer + the next 3, across the top.
+function renderTop(st) {
   const np = st.nowPlaying;
-  $('#sideSinger').textContent = np ? np.singer : '';
-  $('#sideTitle').textContent = np ? np.title : '';
+  $('#topSinger').textContent = np ? '🎤 ' + np.singer : '';
+  $('#topTitle').textContent = np ? np.title : '';
   const now = Date.now();
-  const rows = st.upcoming.slice(0, 5).map((s, i) => ({ s, n: i + 1 }));
-  if (rows.length < 5 && st.roulettePick && st.settings.roulette && st.settings.roulette.enabled) rows.push({ s: st.roulettePick, n: '🎲' });
+  const rows = st.upcoming.slice(0, 3).map((s, i) => ({ s, n: i + 1 }));
+  if (rows.length < 3 && st.roulettePick && st.settings.roulette && st.settings.roulette.enabled) rows.push({ s: st.roulettePick, n: '🎲' });
   for (const { s } of rows) if (!firstSeen.has(s.id)) firstSeen.set(s.id, sideInit ? now : 0);
   sideInit = true;
 
-  const list = $('#sideList'); list.replaceChildren();
+  const list = $('#topList'); list.replaceChildren();
   rows.forEach(({ s, n }) => {
     const row = document.createElement('div');
-    row.className = 'qrow' + (n === '🎲' ? ' dice' : '') + (now - firstSeen.get(s.id) < 4000 ? ' new' : '');
-    const num = document.createElement('span'); num.className = 'qn'; num.textContent = n;
-    const txt = document.createElement('div'); txt.className = 'qt';
+    row.className = 't-row' + (n === '🎲' ? ' dice' : '') + (now - firstSeen.get(s.id) < 4000 ? ' new' : '');
+    const num = document.createElement('span'); num.className = 't-n'; num.textContent = n;
+    const txt = document.createElement('div'); txt.className = 't-txt';
     const a = document.createElement('b'); a.textContent = s.singer;
     const b = document.createElement('span'); b.textContent = s.title;
     txt.append(a, b); row.append(num, txt); list.append(row);
   });
-  if (!rows.length) { const e = document.createElement('div'); e.className = 'qempty'; e.textContent = 'Nobody yet. Add a song!'; list.append(e); }
+  if (!rows.length) { const e = document.createElement('div'); e.className = 't-empty'; e.textContent = 'Nobody next. Scan the QR code and add a song!'; list.append(e); }
 }
 
 function pill(text, cls) { const p = document.createElement('span'); p.className = 'pill ' + cls; p.textContent = text; p.style.marginLeft = '6px'; return p; }
@@ -396,24 +406,30 @@ function render(st) {
     $('#nowTitle').textContent = np.title;
     $('#nowSinger').textContent = np.singer + (np.nonPreferred ? ' · ⚠ non-preferred video, approved by the guest' : '');
   }
+  const learned = (st.settings && st.settings.learned) || [];
+  $('#learnedBlock').classList.toggle('hidden', !learned.length);
+  $('#learnedList').textContent = learned.map((l) => (l.handle ? '@' + l.handle : l.title + ' (no @handle found)')).join(', ');
+  const dl = $('#singerList'); dl.replaceChildren();
+  ((st.settings && st.settings.singers) || []).forEach((n) => { const o = document.createElement('option'); o.value = n; dl.append(o); });
+  const wc = (st.settings && st.settings.wishCount) || 0;
+  if (wc !== wishCount) { wishCount = wc; loadWishes(); }
+  $('#menuBtn').textContent = wc ? '❗' : '☰';
   $('#pauseBtn').textContent = st.paused ? '▶ Resume' : '⏸ Pause';
   $('#breakBlock').classList.toggle('hidden', !(st.break && !np));
   if (armedFor && (!np || np.id !== armedFor)) disarmSkip();
   if (!armedFor) $('#skip').textContent = np && np.roulette ? 'Skip roulette song' : 'Skip song';
 
-  // one-line strip along the bottom of the TV picture
-  const tk = $('#ticker');
-  const names = st.upcoming.slice(0, 5).map((s) => s.singer).join(', ');
-  tk.textContent = np ? `🎤 ${np.singer} — ${np.title}${names ? '   ·   Next: ' + names : ''}` : '';
-  tk.classList.toggle('hidden', !(started && np && !sideOn));
-  renderSide(st);
+  renderTop(st);
 
   const list = $('#list'); list.replaceChildren();
   st.upcoming.forEach((s, i) => list.append(rowFor(s, i + 1, [
+    ['Preview', '', () => hostPreview(s)],
+    ...(i > 0 ? [['▲', '', () => act('/api/host/move/' + s.id, 'POST', { dir: 'up' })]] : []),
+    ...(i < st.upcoming.length - 1 ? [['▼', '', () => act('/api/host/move/' + s.id, 'POST', { dir: 'down' })]] : []),
+    ...(i > 0 ? [['Top', '', () => act('/api/host/move/' + s.id, 'POST', { dir: 'top' })]] : []),
     ...(i === 0 && st.upcoming.length > 1
       ? [['Skip for now', '', () => act('/api/host/defer/' + s.id)]]
       : []),
-    ...(i > 0 ? [['Play next', '', () => act('/api/host/playnext/' + s.id)]] : []),
     ['Remove', 'danger', () => act('/api/queue/' + s.id, 'DELETE')],
   ], [
     ...(s.nonPreferred ? [pill('⚠ Guest OK’d non-preferred video', 'warn')] : []),
@@ -423,7 +439,7 @@ function render(st) {
 
   const rr = $('#rouletteRow'); rr.replaceChildren();
   const rs = st.settings.roulette || {};
-  if (rs.enabled && st.roulettePick) rr.append(rowFor(st.roulettePick, null, [], rs.genre ? [pill(rs.genre, 'dice')] : []));
+  if (rs.enabled && st.roulettePick) rr.append(rowFor(st.roulettePick, null, [['Preview', '', () => hostPreview(st.roulettePick)]], rs.genre ? [pill(rs.genre, 'dice')] : []));
   else { const d = document.createElement('div'); d.className = 'muted small'; d.textContent = rs.enabled ? 'Picking a song…' : 'Roulette is off.'; rr.append(d); }
   $('#rouletteToggle').textContent = rs.enabled ? 'On' : 'Off';
   $('#shuffle').disabled = !rs.enabled;
@@ -433,6 +449,44 @@ function render(st) {
   sync();
 }
 
+// ---------- preview any song (preferred or not) ----------
+function hostPreview(s) {
+  const f = document.createElement('iframe');
+  f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(s.videoId) + '?autoplay=1&playsinline=1&rel=0';
+  f.allow = 'autoplay; encrypted-media; picture-in-picture'; f.setAttribute('allowfullscreen', '');
+  $('#pvBox').replaceChildren(f);
+  $('#pvTitle').textContent = s.title;
+  $('#preview').classList.remove('hidden');
+}
+$('#pvClose').onclick = () => { $('#pvBox').replaceChildren(); $('#preview').classList.add('hidden'); };
+
+// ---------- guest song requests ----------
+let currentWish = null, wishCount = -1;
+async function loadWishes() {
+  try {
+    const r = await fetch('/api/host/wishes', { headers: { 'x-host-key': KEY } });
+    const j = await r.json();
+    const box = $('#wishList'); box.replaceChildren();
+    (j.wishes || []).forEach((w) => {
+      const row = document.createElement('div'); row.className = 'song';
+      const info = document.createElement('div'); info.className = 'grow';
+      const t = document.createElement('div'); t.className = 't'; t.textContent = `${w.artist || '?'} – ${w.song || '?'}`;
+      const sub = document.createElement('div'); sub.className = 'muted small'; sub.textContent = 'for ' + w.singer;
+      info.append(t, sub);
+      const actions = document.createElement('div'); actions.className = 'actions';
+      const go = document.createElement('button'); go.className = 'primary'; go.textContent = 'Search';
+      go.onclick = () => {
+        currentWish = w.id; $('#hq').value = `${w.artist} ${w.song}`.trim(); $('#hqx').classList.remove('hidden');
+        $('#hsinger').value = w.singer; hostSearch(); $('#hq').scrollIntoView({ block: 'center' });
+      };
+      const dis = document.createElement('button'); dis.className = 'danger'; dis.textContent = 'Dismiss';
+      dis.onclick = () => act('/api/host/wishes/' + w.id, 'DELETE').then(loadWishes);
+      actions.append(go, dis); row.append(info, actions); box.append(row);
+    });
+    $('#wishBlock').classList.toggle('hidden', !(j.wishes || []).length);
+  } catch {}
+}
+
 // ---------- host search + suggestions ----------
 function candRow(c) {
   const pills = [c.preferred ? pill('preferred', 'good') : pill('other channel', 'warn')];
@@ -440,14 +494,15 @@ function candRow(c) {
     ['➕ Queue', 'good', () => addHost(c, 'queue')],
     ['🎲 Roulette', '', () => addHost(c, 'roulette')],
   ];
-  buttons.push(['Preview', '', () => window.open('https://www.youtube.com/watch?v=' + c.videoId, '_blank', 'noopener')]);
+  buttons.push(['Preview', '', () => hostPreview(c)]);
   return rowFor({ ...c, singer: '' }, null, buttons, pills);
 }
 
 async function addHost(c, target) {
   const singer = $('#hsinger').value.trim();
-  const r = await act('/api/host/add', 'POST', { videoId: c.videoId, target, singer });
+  const r = await act('/api/host/add', 'POST', { videoId: c.videoId, target, singer, wishId: currentWish || undefined });
   if (r && !r.error) {
+    if (currentWish) { currentWish = null; loadWishes(); }
     toast(target === 'roulette' ? 'Set as the roulette song.' : singer ? `Added for ${singer}.` : 'Added as an open-mic song. Guests can claim it.');
     loadRecs();
   }
@@ -493,6 +548,7 @@ $('#rouletteToggle').onclick = () => {
   act('/api/host/roulette', 'POST', { action: on ? 'off' : 'on' });
 };
 $('#hfind').onclick = hostSearch;
+$('#autoOrder').onclick = () => act('/api/host/autoorder');
 $('#hq').addEventListener('keydown', (e) => { if (e.key === 'Enter') hostSearch(); });
 $('#hq').addEventListener('input', () => $('#hqx').classList.toggle('hidden', !$('#hq').value));
 $('#hqx').onclick = () => { $('#hq').value = ''; $('#hqx').classList.add('hidden'); $('#hq').focus(); };

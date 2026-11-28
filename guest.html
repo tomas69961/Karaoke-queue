@@ -78,6 +78,19 @@
     <div id="results" style="margin-top:8px"></div>
   </section>
 
+  <section class="card">
+    <div class="label">Can't find your song? Ask the host</div>
+    <div class="muted small hint">Type the artist and song and the host will search YouTube for it and add it to the queue for you.</div>
+    <div class="field">
+      <div class="clr"><input id="rqArtist" maxlength="60" placeholder="Artist" autocomplete="off"><button type="button" class="x hidden" data-for="rqArtist" aria-label="Clear">✕</button></div>
+    </div>
+    <div class="field">
+      <div class="clr"><input id="rqSong" maxlength="60" placeholder="Song title" autocomplete="off"><button type="button" class="x hidden" data-for="rqSong" aria-label="Clear">✕</button></div>
+    </div>
+    <button class="primary" id="rqSend" style="width:100%">Send to host</button>
+    <div id="rqMsg" class="msg hidden" role="status"></div>
+  </section>
+
   <section class="card hidden" id="recCard">
     <div class="label">Recommended for the room</div>
     <div class="muted small hint">Based on the artists and genres picked in the last 48 hours.</div>
@@ -124,6 +137,11 @@ let mine = store.get('kq_mine', {});   // songId -> owner token
 let last = null;
 let shown = [];                        // current search results
 let discover = { top: [], recommended: [] };
+
+// each browser gets an id so the server limits guests individually (everyone shares one wifi address)
+let CID = store.get('kq_cid', '');
+if (!CID) { CID = Math.random().toString(36).slice(2) + Date.now().toString(36); store.set('kq_cid', CID); }
+function api(url, o = {}) { return fetch(url, { ...o, headers: { ...(o.headers || {}), 'x-client-id': CID } }); }
 
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 function pill(text, cls) { const p = el('span', 'pill ' + cls, text); p.style.marginLeft = '6px'; return p; }
@@ -244,7 +262,7 @@ function render(st) {
 }
 
 async function loadDiscover() {
-  try { discover = await (await fetch('/api/discover')).json(); if (!discover.top) discover = { top: [], recommended: [] }; renderDiscover(); } catch {}
+  try { discover = await (await api('/api/discover')).json(); if (!discover.top) discover = { top: [], recommended: [] }; renderDiscover(); } catch {}
 }
 
 async function search() {
@@ -254,7 +272,7 @@ async function search() {
   say('', '');
   try {
     const qs = new URLSearchParams({ artist, song, handle });
-    const r = await fetch('/api/search?' + qs);
+    const r = await api('/api/search?' + qs);
     const j = await r.json();
     if (!r.ok) { shown = []; renderResults(); return say('bad', j.error || 'Search failed.'); }
     shown = j.results;
@@ -310,7 +328,7 @@ async function postAdd(item, confirmed, btn) {
   const singer = $('#name').value.trim();
   if (btn) { btn.disabled = true; btn.textContent = 'Adding…'; }
   try {
-    const r = await fetch('/api/queue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ singer, videoId: item.videoId, confirmNonPreferred: confirmed }) });
+    const r = await api('/api/queue', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ singer, videoId: item.videoId, confirmNonPreferred: confirmed }) });
     const j = await r.json();
     if (r.status === 409 && j.needsConfirm) { if (btn) { btn.disabled = false; btn.textContent = 'Add'; } item.preferred = false; return tryAdd(item); }
     if (!r.ok) { if (btn) { btn.disabled = false; btn.textContent = 'Add'; } return say('bad', j.error || 'Could not add that song.'); }
@@ -329,7 +347,7 @@ async function claim(item, btn) {
   if (!singer) return;
   btn.disabled = true; btn.textContent = 'Claiming…';
   try {
-    const r = await fetch('/api/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ singer, id: item.id }) });
+    const r = await api('/api/claim', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ singer, id: item.id }) });
     const j = await r.json();
     if (!r.ok) { btn.disabled = false; btn.textContent = 'Claim'; say('bad', j.error || 'Could not claim that song.'); return refresh(); }
     mine[j.item.id] = j.token; store.set('kq_mine', mine);
@@ -343,15 +361,32 @@ async function claim(item, btn) {
 
 async function remove(id) {
   try {
-    await fetch('/api/queue/' + id, { method: 'DELETE', headers: { 'x-owner-token': mine[id] || '' } });
+    await api('/api/queue/' + id, { method: 'DELETE', headers: { 'x-owner-token': mine[id] || '' } });
   } catch {}
   refresh();
 }
 
 async function refresh() {
-  try { render(await (await fetch('/api/state')).json()); } catch {}
+  try { render(await (await api('/api/state')).json()); } catch {}
 }
 
+$('#rqSend').onclick = async () => {
+  const m = $('#rqMsg');
+  const show = (k, t) => { m.className = 'msg ' + k; m.textContent = t; };
+  const singer = needName(); if (!singer) return;
+  const artist = $('#rqArtist').value.trim(), song = $('#rqSong').value.trim();
+  if (!artist && !song) return show('bad', 'Type the artist and the song title.');
+  const b = $('#rqSend'); b.disabled = true;
+  try {
+    const r = await api('/api/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ singer, artist, song }) });
+    const j = await r.json();
+    if (!r.ok) return show('bad', j.error || 'Could not send that.');
+    show('ok', 'Sent! The host will find it and add it for you.');
+    $('#rqArtist').value = ''; $('#rqSong').value = '';
+    document.querySelectorAll('[data-for^=rq]').forEach((x) => x.classList.add('hidden'));
+  } catch { show('bad', 'Network problem. Please try again.'); }
+  finally { b.disabled = false; }
+};
 $('#find').onclick = search;
 ['#fArtist', '#fSong', '#fHandle'].forEach((s) => $(s).addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); }));
 

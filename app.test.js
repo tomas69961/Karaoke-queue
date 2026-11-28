@@ -68,6 +68,8 @@ const META = {
   nnnnnnnnnn1: { title: 'Prince - Kiss (Karaoke with Guide Vocals)', author: 'OtherCo' },
   nnnnnnnnnn2: { title: 'Taylor Swift - Shake It Off (Official Video)', author: 'Taylor Swift' },
   nnnnnnnnnn3: { title: 'Toto - Africa (Karaoke Version)', author: 'OtherCo' },
+  nnnnnnnnnn5: { title: 'Adele - Hello (Karaoke Version with Lead Vocals)', author: 'OtherCo' },
+  nnnnnnnnnn4: { title: 'Journey - Faithfully (Karaoke Version)', author: 'OtherCo' },
 };
 const BROAD = (q) => [
   { videoId: 'nnnnnnnnnn1', title: META.nnnnnnnnnn1.title, author: 'OtherCo' },
@@ -86,6 +88,8 @@ async function boot(extra = {}) {
     maxPerSinger: 2,
     breakMs: 10000,
     random: () => 0,
+    top100: [],
+    fetchChart: async () => [],
     loadChannel: async (h) => { if (!CHANNELS[h]) throw new Error('nope'); return CHANNELS[h]; },
     fetchMeta: async (id) => {
       if (!META[id]) { const e = new Error("Couldn't find that video."); e.status = 422; throw e; }
@@ -203,7 +207,8 @@ test('add: preferred goes straight in; non-preferred needs a yes; rejects blocke
 });
 
 test('a non-preferred song that plays all the way through makes its channel preferred', async () => {
-  const { server, call, add, host } = await boot();
+  const sent = [];
+  const { server, call, add, host } = await boot({ notify: async (title, body) => { sent.push([title, body]); } });
   try {
     await add('Ben', 'nnnnnnnnnn1', { confirmNonPreferred: true });
     await add('Cy', 'nnnnnnnnnn3', { confirmNonPreferred: true });
@@ -217,8 +222,10 @@ test('a non-preferred song that plays all the way through makes its channel pref
     await call('/api/host/next', { method: 'POST', headers: host, body: { completed: true } });
     s = await call('/api/search?song=zzzz%20nothing');
     assert.equal(s.json.results.find((x) => x.videoId === 'nnnnnnnnnn1').preferred, true, 'same channel (OtherCo) is now preferred');
-    r = await add('Dee', 'nnnnnnnnnn3');
+    r = await add('Dee', 'nnnnnnnnnn4');
     assert.equal(r.status, 201, 'no popup needed any more');
+    assert.equal(sent.length, 1, 'one notification, only for the completed song');
+    assert.match(sent[0][1], /OtherCo/);
   } finally { server.close(); }
 });
 
@@ -341,9 +348,9 @@ test('roulette: a pick is shown, guests can claim it, it goes to the bottom', as
     assert.ok(r.json.roulettePick && r.json.roulettePick.id !== pick.id, 'a fresh roulette song takes its place');
 
     // with a queue: the claim lands at the bottom
-    await add('Ann', 'pppppppppp1');
-    await add('Ben', 'pppppppppp2');
-    await add('Ann', 'pppppppppp3');
+    await add('Ann', 'cccccccccc1');
+    await add('Ben', 'cccccccccc2');
+    await add('Ann', 'cccccccccc3');
     r = await call('/api/state');
     r = await call('/api/claim', { method: 'POST', body: { singer: 'Cy', id: r.json.roulettePick.id } });
     assert.equal(r.status, 201);
@@ -429,7 +436,8 @@ test('roulette: host can shuffle and turn it off', async () => {
 
 // ---------- Top 25 and recommendations ----------
 test('discover: top songs are real requests only; recommendations need recent requests', async () => {
-  const { server, call, add, state, host } = await boot();
+  let clock = 1_000_000_000_000;
+  const { server, call, add, state, host } = await boot({ now: () => clock });
   try {
     let r = await call('/api/discover');
     assert.deepEqual(r.json.top, [], 'nothing requested: nothing listed');
@@ -440,6 +448,8 @@ test('discover: top songs are real requests only; recommendations need recent re
     // play and finish it so it can be requested again
     await call('/api/host/start', { method: 'POST', headers: host, body: {} });
     await call('/api/host/next', { method: 'POST', headers: host, body: {} });
+    assert.equal((await add('Ben', 'pppppppppp1')).status, 409, 'just sung: not again yet');
+    clock += 19 * 3600 * 1000;
     await add('Ben', 'pppppppppp1');
     await add('Cy', 'cccccccccc2');
 
@@ -534,13 +544,142 @@ test('up-next message names people from the last 48 hours and recommends a song'
   } finally { server.close(); }
 });
 
+// ---------- queue rules ----------
+test('same artist is fine, the same song is not (even another channel\'s version)', async () => {
+  const { server, add, host, call } = await boot();
+  try {
+    assert.equal((await add('Ann', 'pppppppppp1')).status, 201);
+    assert.equal((await add('Ben', 'pppppppppp2')).status, 201, 'another Adele song is fine');
+    const r = await add('Cy', 'nnnnnnnnnn5', { confirmNonPreferred: true });
+    assert.equal(r.status, 409, 'same song, different video');
+    assert.match(r.json.error, /same artist is fine/i);
+    // host may still add anything
+    const h = await call('/api/host/add', { method: 'POST', headers: host, body: { videoId: 'nnnnnnnnnn5', singer: 'Cy' } });
+    assert.equal(h.status, 201);
+  } finally { server.close(); }
+});
+
+test('nobody sings twice in a row when someone else is waiting', async () => {
+  const { server, add, call, host } = await boot({ breakMs: 0 });
+  try {
+    await add('Ann', 'pppppppppp1');
+    await add('Ann', 'pppppppppp2');
+    await call('/api/host/start', { method: 'POST', headers: host, body: {} });       // Ann is singing
+    await add('Ben', 'cccccccccc1');                                                    // Ben arrives
+    let r = await call('/api/state');
+    assert.deepEqual(r.json.upcoming.map((s) => s.singer), ['Ben', 'Ann'], 'Ben goes between Ann\'s songs');
+    // only Ann left: she may go again
+    await call('/api/host/next', { method: 'POST', headers: host, body: {} });
+    await call('/api/host/next', { method: 'POST', headers: host, body: {} });
+    r = await call('/api/state');
+    assert.equal(r.json.nowPlaying.singer, 'Ann');
+  } finally { server.close(); }
+});
+
+test('host can reorder the whole queue; auto-order restores the fair rotation', async () => {
+  const { server, add, call, host } = await boot();
+  try {
+    await add('Ann', 'pppppppppp1');
+    await add('Ben', 'pppppppppp3');
+    await add('Cy', 'cccccccccc1');
+    const order = async () => (await call('/api/state')).json.upcoming.map((s) => s.singer).join(',');
+    const idOf = async (n) => (await call('/api/state')).json.upcoming.find((s) => s.singer === n).id;
+    const mv = (n, dir) => idOf(n).then((id) => call('/api/host/move/' + id, { method: 'POST', headers: host, body: { dir } }));
+    assert.equal(await order(), 'Ann,Ben,Cy');
+    await mv('Cy', 'top');         assert.equal(await order(), 'Cy,Ann,Ben');
+    await mv('Cy', 'down');        assert.equal(await order(), 'Ann,Cy,Ben');
+    await mv('Ann', 'bottom');     assert.equal(await order(), 'Cy,Ben,Ann');
+    await mv('Ann', 'up');         assert.equal(await order(), 'Cy,Ann,Ben');
+    await add('Dee', 'cccccccccc2');
+    assert.equal(await order(), 'Cy,Ann,Ben,Dee', 'later adds follow the host\'s order');
+    await call('/api/host/autoorder', { method: 'POST', headers: host, body: {} });
+    assert.equal(await order(), 'Ann,Ben,Cy,Dee');
+    assert.equal((await call('/api/host/move/zzz', { method: 'POST', headers: host, body: { dir: 'up' } })).status, 404);
+  } finally { server.close(); }
+});
+
+test('guests can ask the host to find a song; host adds it for them', async () => {
+  const { server, call, host } = await boot();
+  try {
+    let r = await call('/api/request', { method: 'POST', body: { singer: '', artist: 'Cher', song: 'Believe' } });
+    assert.equal(r.status, 400);
+    r = await call('/api/request', { method: 'POST', body: { singer: 'Zoe', artist: 'Cher', song: 'Believe' } });
+    assert.equal(r.status, 201);
+    assert.equal((await call('/api/state')).json.settings.wishCount, 1);
+    assert.equal((await call('/api/host/wishes')).status, 401);
+    const w = (await call('/api/host/wishes', { headers: host })).json.wishes[0];
+    assert.deepEqual([w.singer, w.artist, w.song], ['Zoe', 'Cher', 'Believe']);
+    r = await call('/api/host/add', { method: 'POST', headers: host, body: { videoId: 'pppppppppp4', singer: w.singer, wishId: w.id } });
+    assert.equal(r.status, 201);
+    assert.equal(r.json.upcoming[0].singer, 'Zoe');
+    assert.equal((await call('/api/state')).json.settings.wishCount, 0, 'request is cleared once added');
+    assert.ok((await call('/api/state')).json.settings.singers.includes('Zoe'), 'name is offered for assigning');
+  } finally { server.close(); }
+});
+
+test('rate limits are per guest, not per wifi address', async () => {
+  const { server, base } = await boot();
+  try {
+    const post = (id, n) => fetch(base + '/api/request', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-client-id': id }, body: JSON.stringify({ singer: 'A' + id, artist: 'Artist ' + n, song: 'Song ' + n }) }).then((r) => r.status);
+    for (let n = 0; n < 6; n++) assert.equal(await post('one', n), 201);
+    assert.equal(await post('one', 99), 429, 'that guest is slowed down');
+    assert.equal(await post('two', 1), 201, 'another guest on the same wifi is not');
+  } finally { server.close(); }
+});
+
+// ---------- roulette sources and messages ----------
+test('roulette draws from today\'s top songs and the karaoke 100, never a song already sung', async () => {
+  const seq = [0, 0.99];
+  const { server, call, host, state, ensureRoulettePick } = await boot({
+    top100: [['Adele', 'Hello']], fetchChart: async () => [['Luke Combs', 'Hurricane']],
+    random: () => (seq.length ? seq.shift() : 0),
+  });
+  try {
+    // first pick used seq... re-roll deterministically for each source
+    for (const [rnd, want] of [[0, 'cccccccccc4'], [0.99, 'pppppppppp1']]) {
+      const { server: s2, call: c2 } = await boot({
+        top100: [['Adele', 'Hello']], fetchChart: async () => [['Luke Combs', 'Hurricane']], random: () => rnd,
+      });
+      try { assert.equal((await c2('/api/state')).json.roulettePick.videoId, want); } finally { s2.close(); }
+    }
+    // played songs are blocked
+    const first = (await call('/api/state')).json.roulettePick.videoId;
+    state.roulettePick = null;
+    await call('/api/host/start', { method: 'POST', headers: host, body: {} });
+    await ensureRoulettePick();
+    const np = (await call('/api/state')).json;
+    assert.ok(np.nowPlaying.videoId);
+    assert.notEqual(np.roulettePick.videoId, np.nowPlaying.videoId);
+    assert.ok(first);
+  } finally { server.close(); }
+});
+
+test('between-song comments are different every time and name people', async () => {
+  const { server, add, call, host } = await boot({ breakMs: 10000 });
+  try {
+    const heads = [], teases = [];
+    const ids = ['pppppppppp1', 'pppppppppp2', 'pppppppppp3', 'pppppppppp4', 'cccccccccc1', 'cccccccccc2', 'cccccccccc3', 'cccccccccc4'];
+    const names = ['Ann', 'Ben', 'Cy', 'Dee', 'Eve', 'Fay', 'Gus', 'Hal'];
+    for (let i = 0; i < 8; i++) await add(names[i], ids[i]);
+    await call('/api/host/start', { method: 'POST', headers: host, body: {} });
+    for (let i = 0; i < 6; i++) {
+      const r = await call('/api/host/next', { method: 'POST', headers: host, body: {} });
+      heads.push(r.json.break.message.headline); teases.push(r.json.break.message.tease);
+      await call('/api/host/start', { method: 'POST', headers: host, body: { force: true } });
+    }
+    assert.equal(new Set(heads).size, heads.length, 'no headline repeats: ' + heads.join(' | '));
+    assert.equal(new Set(teases).size, teases.length, 'no tease repeats');
+    assert.ok(heads.every((h) => /[A-Z][a-z]/.test(h)));
+  } finally { server.close(); }
+});
+
 // ---------- setup ----------
 test('preferred channel list: built-in handles plus extras, deduplicated', async () => {
   const saved = process.env.PREFERRED_CHANNELS;
   process.env.PREFERRED_CHANNELS = '@7CLOUDS, @someonenew';
   try {
     const { cfg } = createApp({ dataFile: null, quiet: true });
-    assert.deepEqual(cfg.channels, ['@7clouds', '@melodymavel1', '@countryhype', '@Queenbee12234', '@oarmusic', '@phantomrecordsco', '@arms444and0', '@someonenew']);
+    assert.deepEqual(cfg.channels, ['@7clouds', '@melodymavel1', '@countryhype', '@Queenbee12234', '@oarmusic', '@phantomrecordsco', '@arms444and0', '@pillow', '@theothersideofmusic', '@invitedkingdom', '@lyricszone6280', '@someonenew']);
     process.env.PREFERRED_CHANNELS = 'none';
     assert.deepEqual(createApp({ dataFile: null, quiet: true }).cfg.channels, []);
   } finally {
